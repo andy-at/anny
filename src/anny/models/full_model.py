@@ -418,19 +418,67 @@ def get_edited_mesh_faces(faces: torch.Tensor, face_texture_coordinate_indices: 
 
     return faces_out, face_texture_coordinate_indices_out
 
+# Bundled corrective-shape resource (relative to ANNY_ROOT_DIR). These are
+# SMPL-fit residual correctives shipped with the model; enabled via the
+# ``corrective_shapes`` flag on the model constructors.
+CORRECTIVE_SHAPES_PATH = "data/corrective_shapes/corrective_shapes.pt"
+
+
+def load_corrective_shapes(root_dirname, vertices_count, bones_count, dtype):
+    """Load the bundled corrective shapes as relu-split local-change blendshapes.
+
+    Each corrective is a single linear, antisymmetric per-vertex offset ``V_k``.
+    To reuse the existing local-change machinery (which relu-splits every knob
+    into a positive/negative pair), we register the pair ``(+V_k, -V_k)``; the
+    relu split then reconstructs the signed linear coefficient ``c_k * V_k``.
+    Correctives must not move the skeleton, so their bone-head/tail blendshape
+    rows are zero.
+
+    Returns ``(pair_blendshapes [2K, V, 3], bone_blendshapes [2K, bones, 3],
+    labels [K])`` ready to append to the model's blendshape stack.
+    """
+    path = os.path.join(root_dirname, CORRECTIVE_SHAPES_PATH)
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            f"corrective_shapes=True but no corrective-shape resource found at {path}. "
+            "Generate it with the corrective-shape exporter for this topology."
+        )
+    data = torch.load(path, map_location="cpu")
+    shapes = torch.as_tensor(data["blendshapes"], dtype=dtype)  # [K, V, 3]
+    labels = list(data["labels"])
+    if shapes.ndim != 3 or shapes.shape[-1] != 3:
+        raise ValueError(f"Corrective blendshapes must be [K, V, 3]; got {tuple(shapes.shape)}.")
+    K, V, _ = shapes.shape
+    if V != vertices_count:
+        raise ValueError(
+            f"Corrective shapes have {V} vertices but the model mesh has {vertices_count}. "
+            "The resource was generated for a different topology/rig; regenerate it to match."
+        )
+    if len(labels) != K:
+        raise ValueError(f"Corrective label count ({len(labels)}) must match shape count ({K}).")
+    # Interleave (+V_k, -V_k) so the local-change relu split yields signed linear c_k * V_k.
+    pair_blendshapes = torch.empty((2 * K, V, 3), dtype=dtype)
+    pair_blendshapes[0::2] = shapes
+    pair_blendshapes[1::2] = -shapes
+    # Correctives are pure shape: no skeleton contribution.
+    bone_blendshapes = torch.zeros((2 * K, bones_count, 3), dtype=dtype)
+    return pair_blendshapes, bone_blendshapes, labels
+
+
 def create_model(rig = "default",
                  topology = "default",
                  eyes = False,
                  tongue = False,
                 bones_to_remove = set(),
                 faces_to_keep = None,
-                local_changes = False,                
+                local_changes = False,
                 skinning_method : str = None,
                 remove_unattached_vertices = False,
                 triangulate_faces=False,
                 all_phenotypes = False,
                 default_pose_parameterization = "root_relative_world",
                 extrapolate_phenotypes=False,
+                corrective_shapes = False,
                 root_dirname = ANNY_ROOT_DIR,
                 cache_dirname = ANNY_CACHE_DIR):
         cached_dict = load_data(rig=rig, eyes=eyes,
@@ -505,6 +553,21 @@ def create_model(rig = "default",
                                                                                                                       face_texture_coordinate_indices=cached_dict['face_texture_coordinate_indices'].detach().cpu().numpy().tolist())
             cached_dict['faces'] = torch.as_tensor(faces, dtype=torch.int64)
             cached_dict['face_texture_coordinate_indices'] = torch.as_tensor(face_texture_coordinate_indices, dtype=torch.int64)            
+
+        # Append bundled corrective shapes as extra local changes. Done here (after
+        # local-change filtering and unattached-vertex removal) so the correctives
+        # live in the model's final vertex space and stay out of the load_data cache.
+        if corrective_shapes:
+            corr_blendshapes, corr_bone_blendshapes, corr_labels = load_corrective_shapes(
+                root_dirname=root_dirname,
+                vertices_count=cached_dict["template_vertices"].shape[0],
+                bones_count=cached_dict["bone_heads_blendshapes"].shape[1],
+                dtype=cached_dict["blendshapes"].dtype,
+            )
+            cached_dict["blendshapes"] = torch.cat([cached_dict["blendshapes"], corr_blendshapes], dim=0)
+            cached_dict["bone_heads_blendshapes"] = torch.cat([cached_dict["bone_heads_blendshapes"], corr_bone_blendshapes], dim=0)
+            cached_dict["bone_tails_blendshapes"] = torch.cat([cached_dict["bone_tails_blendshapes"], corr_bone_blendshapes], dim=0)
+            cached_dict["local_change_labels"] = cached_dict["local_change_labels"] + corr_labels
 
         return RiggedModelWithPhenotypeParameters(skinning_method=skinning_method,
                                            default_pose_parameterization=default_pose_parameterization,

@@ -51,6 +51,7 @@ def create_fullbody_model(rig="default",
                           default_pose_parameterization : str = "root_relative_world",
                           extrapolate_phenotypes=False,
                           all_phenotypes=False,
+                          corrective_shapes=False,
                           skinning_method=None,
                           cache_dirname=ANNY_CACHE_DIR):
     bones_to_remove = set()
@@ -102,9 +103,15 @@ def create_fullbody_model(rig="default",
                                             all_phenotypes=all_phenotypes,
                                             remove_unattached_vertices=remove_unattached_vertices,
                                             triangulate_faces=triangulate_faces,
+                                            corrective_shapes=corrective_shapes,
                                             skinning_method=skinning_method,
                                             cache_dirname=cache_dirname)
     else:
+        if corrective_shapes:
+            raise NotImplementedError(
+                "corrective_shapes is only supported for the default full-body topology, "
+                f"not topology={topology!r}."
+            )
         if topology == "smplx":
             return anny.models.retopology.create_smplx_topology_model(rig=rig,
                             all_phenotypes=all_phenotypes,
