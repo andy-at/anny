@@ -13,5 +13,10 @@ Format (`torch.save` dict):
 `V` must match the mesh vertex count of the topology/rig it is loaded into
 (`default-noeyes-notongue` + `remove_unattached_vertices=True` → 13348).
 
-> NOTE: the current file is a SYNTHETIC PLACEHOLDER (small random offsets on the body
-> subset) used to validate the loading path. Replace it with the real PCA export.
+## Current artifact
+
+10 uncentered PCA components of the SMPL-fit residual from the 10k warm/canonical
+fit cohort, scattered to the full 13348-vertex mesh (zero off the 3908-vertex
+supervised body subset). Uncentered, so the mean correction is absorbed into the
+components (PC0 ≈ 73% of variance) — no separate mean term is applied. Source:
+`fit_10k_warm_canonical/corrective_shapes_full_uncentered.npz`.
